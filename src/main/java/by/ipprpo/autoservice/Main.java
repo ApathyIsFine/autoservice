@@ -4,11 +4,14 @@ import by.ipprpo.autoservice.model.Car;
 import by.ipprpo.autoservice.model.Customer;
 import by.ipprpo.autoservice.model.RepairOrder;
 import by.ipprpo.autoservice.model.RepairStatus;
+import by.ipprpo.autoservice.monitoring.MonitoringServer;
 import by.ipprpo.autoservice.repository.InMemoryRepairRepository;
 import by.ipprpo.autoservice.repository.RepairRepository;
 import by.ipprpo.autoservice.service.RepairService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
 
 /**
  * Слой Application. Единственное место, где создаются конкретные объекты
@@ -19,7 +22,11 @@ public class Main {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(Main.class);
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws IOException {
+        if (args.length == 1 && "--monitoring".equals(args[0])) {
+            MonitoringServer.start();
+            return;
+        }
         // Сборка зависимостей: Repository -> Service
         RepairRepository repository = new InMemoryRepairRepository();
         RepairService service = new RepairService(repository);

@@ -6,10 +6,14 @@ import by.ipprpo.autoservice.model.OrderStatus;
 import by.ipprpo.autoservice.model.RepairOrder;
 import by.ipprpo.autoservice.model.RepairStatus;
 import by.ipprpo.autoservice.repository.RepairRepository;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * Бизнес-логика автосервиса.
@@ -20,12 +24,26 @@ public class RepairService {
     private static final Logger LOGGER = LoggerFactory.getLogger(RepairService.class);
 
     private final RepairRepository repository;
+    private final Counter operations;
+    private final Counter successfulOperations;
+    private final Counter failedOperations;
+    private final Counter createdOrders;
+    private final Counter rejectedOrders;
 
     public RepairService(RepairRepository repository) {
+        this(repository, new SimpleMeterRegistry());
+    }
+
+    public RepairService(RepairRepository repository, MeterRegistry registry) {
         if (repository == null) {
             throw new IllegalArgumentException("Хранилище не задано");
         }
         this.repository = repository;
+        operations = registry.counter("autoservice.operations");
+        successfulOperations = registry.counter("autoservice.operations.success");
+        failedOperations = registry.counter("autoservice.operations.error");
+        createdOrders = registry.counter("autoservice.orders", "result", "success");
+        rejectedOrders = registry.counter("autoservice.orders", "result", "error");
     }
 
     /**
@@ -34,6 +52,10 @@ public class RepairService {
      * WARN — у автомобиля уже есть открытый заказ, ERROR — заказ создать невозможно.
      */
     public RepairOrder createOrder(Customer customer, Car car, String description) {
+        return recordOperation(() -> saveNewOrder(customer, car, description), createdOrders, rejectedOrders);
+    }
+
+    private RepairOrder saveNewOrder(Customer customer, Car car, String description) {
         LOGGER.info("Order creation requested: customerId={}, carId={}",
                 customer == null ? null : customer.getId(), car == null ? null : car.getId());
         if (customer == null || car == null) {
@@ -63,6 +85,10 @@ public class RepairService {
 
     /** Индивидуальное задание, часть 1: изменение статуса ремонта. */
     public RepairOrder changeRepairStatus(int orderId, RepairStatus newStatus) {
+        return recordOperation(() -> updateRepairStatus(orderId, newStatus), null, null);
+    }
+
+    private RepairOrder updateRepairStatus(int orderId, RepairStatus newStatus) {
         RepairOrder order = getOrder(orderId);
         if (order.getOrderStatus() != OrderStatus.OPEN) {
             LOGGER.warn("Order #{} is {}: repair status cannot be changed", orderId, order.getOrderStatus());
@@ -83,6 +109,10 @@ public class RepairService {
 
     /** Индивидуальное задание, часть 2: завершение заказа запрещено, пока ремонт не выполнен. */
     public RepairOrder completeOrder(int orderId) {
+        return recordOperation(() -> closeOrder(orderId), null, null);
+    }
+
+    private RepairOrder closeOrder(int orderId) {
         RepairOrder order = getOrder(orderId);
         if (order.getOrderStatus() != OrderStatus.OPEN) {
             LOGGER.warn("Order #{} is {}: it cannot be completed", orderId, order.getOrderStatus());
@@ -106,6 +136,10 @@ public class RepairService {
      * Если ремонт уже идёт или выполнен, заказ отменить нельзя.
      */
     public RepairOrder cancelOrder(int orderId) {
+        return recordOperation(() -> cancelOpenOrder(orderId), null, null);
+    }
+
+    private RepairOrder cancelOpenOrder(int orderId) {
         RepairOrder order = getOrder(orderId);
         if (order.getOrderStatus() != OrderStatus.OPEN) {
             LOGGER.warn("Order #{} is {}: it cannot be cancelled", orderId, order.getOrderStatus());
@@ -132,5 +166,25 @@ public class RepairService {
 
     public List<RepairOrder> getAllOrders() {
         return repository.findAll();
+    }
+
+    private RepairOrder recordOperation(Supplier<RepairOrder> operation, Counter onSuccess, Counter onError) {
+        RepairOrder order;
+        try {
+            order = operation.get();
+        } catch (RuntimeException e) {
+            failedOperations.increment();
+            if (onError != null) {
+                onError.increment();
+            }
+            throw e;
+        } finally {
+            operations.increment();
+        }
+        successfulOperations.increment();
+        if (onSuccess != null) {
+            onSuccess.increment();
+        }
+        return order;
     }
 }

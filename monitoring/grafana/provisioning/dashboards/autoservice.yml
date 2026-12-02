@@ -1,0 +1,7 @@
+apiVersion: 1
+
+providers:
+  - name: autoservice
+    type: file
+    options:
+      path: $AUTOSERVICE_DASHBOARD_DIR

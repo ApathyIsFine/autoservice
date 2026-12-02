@@ -8,6 +8,7 @@ import by.ipprpo.autoservice.model.RepairStatus;
 import by.ipprpo.autoservice.repository.InMemoryRepairRepository;
 import by.ipprpo.autoservice.repository.RepairRepository;
 import by.ipprpo.autoservice.service.RepairService;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -45,7 +46,30 @@ class RepairServiceTest {
 
         RepairOrder result = service.getOrder(order.getId());
         assertEquals(RepairStatus.DONE, result.getRepairStatus());
-        assertEquals(OrderStatus.OPEN, result.getOrderStatus());
+        assertEquals(OrderStatus.CLOSED, result.getOrderStatus());
+    }
+
+    @Test
+    void metersDistinguishOrderCreationFromOtherOperations() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        try {
+            RepairService monitoredService = new RepairService(new InMemoryRepairRepository(), registry);
+            Customer stranger = new Customer(2, "Другой клиент", "+7-900-111-22-34");
+
+            RepairOrder order = monitoredService.createOrder(customer, car, "Замена масла");
+            monitoredService.cancelOrder(order.getId());
+            assertThrows(IllegalStateException.class, () -> monitoredService.completeOrder(order.getId()));
+            assertThrows(IllegalArgumentException.class, () -> monitoredService.createOrder(stranger, car, "Ремонт"));
+            monitoredService.getAllOrders();
+
+            assertEquals(4.0, registry.get("autoservice.operations").counter().count());
+            assertEquals(2.0, registry.get("autoservice.operations.success").counter().count());
+            assertEquals(2.0, registry.get("autoservice.operations.error").counter().count());
+            assertEquals(1.0, registry.get("autoservice.orders").tag("result", "success").counter().count());
+            assertEquals(1.0, registry.get("autoservice.orders").tag("result", "error").counter().count());
+        } finally {
+            registry.close();
+        }
     }
 
     /** Тест 2 — ошибочный сценарий: нельзя изменить статус ремонта, пропустив шаг. */
