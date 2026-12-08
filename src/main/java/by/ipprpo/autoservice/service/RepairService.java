@@ -1,5 +1,6 @@
 package by.ipprpo.autoservice.service;
 
+import by.ipprpo.autoservice.config.ApplicationConfig;
 import by.ipprpo.autoservice.model.Car;
 import by.ipprpo.autoservice.model.Customer;
 import by.ipprpo.autoservice.model.OrderStatus;
@@ -24,6 +25,7 @@ public class RepairService {
     private static final Logger LOGGER = LoggerFactory.getLogger(RepairService.class);
 
     private final RepairRepository repository;
+    private final ApplicationConfig config;
     private final Counter operations;
     private final Counter successfulOperations;
     private final Counter failedOperations;
@@ -31,14 +33,26 @@ public class RepairService {
     private final Counter rejectedOrders;
 
     public RepairService(RepairRepository repository) {
-        this(repository, new SimpleMeterRegistry());
+        this(repository, new SimpleMeterRegistry(), ApplicationConfig.defaultConfig());
+    }
+
+    public RepairService(RepairRepository repository, ApplicationConfig config) {
+        this(repository, new SimpleMeterRegistry(), config);
     }
 
     public RepairService(RepairRepository repository, MeterRegistry registry) {
+        this(repository, registry, ApplicationConfig.defaultConfig());
+    }
+
+    public RepairService(RepairRepository repository, MeterRegistry registry, ApplicationConfig config) {
         if (repository == null) {
             throw new IllegalArgumentException("Хранилище не задано");
         }
+        if (config == null) {
+            throw new IllegalArgumentException("Конфигурация не задана");
+        }
         this.repository = repository;
+        this.config = config;
         operations = registry.counter("autoservice.operations");
         successfulOperations = registry.counter("autoservice.operations.success");
         failedOperations = registry.counter("autoservice.operations.error");
@@ -67,11 +81,27 @@ public class RepairService {
                     car.getId(), customer.getId());
             throw new IllegalArgumentException("Автомобиль не принадлежит этому клиенту");
         }
+        long activeOrders = countActiveOrders();
+        if (activeOrders >= config.getAvailableWorkstations()) {
+            LOGGER.error("Order creation failed: no free workstations available (occupied={}/{})",
+                    activeOrders, config.getAvailableWorkstations());
+            throw new IllegalStateException("Нет свободных рабочих постов: занято "
+                    + activeOrders + " из " + config.getAvailableWorkstations());
+        }
         warnIfCarHasOpenOrder(car);
-        RepairOrder order = new RepairOrder(repository.nextId(), customer, car, description);
+        RepairOrder order = new RepairOrder(
+                repository.nextId(), customer, car, description, config.getSlotDurationMinutes());
         repository.save(order);
-        LOGGER.info("Order #{} created: carId={}, customerId={}", order.getId(), car.getId(), customer.getId());
+        LOGGER.info("Order #{} created: carId={}, customerId={}, slotDurationMinutes={}, occupiedWorkstations={}/{}",
+                order.getId(), car.getId(), customer.getId(), order.getSlotDurationMinutes(),
+                activeOrders + 1, config.getAvailableWorkstations());
         return order;
+    }
+
+    private long countActiveOrders() {
+        return repository.findAll().stream()
+                .filter(existing -> existing.getOrderStatus() == OrderStatus.OPEN)
+                .count();
     }
 
     /** WARN: заказ всё равно создаётся, но у автомобиля уже есть незавершённый заказ. */
@@ -155,6 +185,52 @@ public class RepairService {
         repository.save(order);
         LOGGER.info("Order #{} cancelled", orderId);
         return order;
+    }
+
+    /**
+     * Индивидуальное задание ЛР №7 (вариант 4):
+     * административное изменение статуса заказа с проверкой тестового ключа доступа (секрета).
+     */
+    public RepairOrder changeOrderStatusWithKey(int orderId, OrderStatus newStatus, String accessKey) {
+        return recordOperation(() -> updateOrderStatusAuthorized(orderId, newStatus, accessKey), null, null);
+    }
+
+    private RepairOrder updateOrderStatusAuthorized(int orderId, OrderStatus newStatus, String accessKey) {
+        if (newStatus == null) {
+            LOGGER.error("Order #{} status change failed: target status is null", orderId);
+            throw new IllegalArgumentException("Новый статус заказа не задан");
+        }
+        if (!config.hasStatusChangeSecret()) {
+            LOGGER.error("Order #{} status change denied: status access key is not configured", orderId);
+            throw new IllegalStateException("Ключ доступа к изменению статуса заказа не настроен");
+        }
+        if (!config.matchesStatusChangeSecret(accessKey)) {
+            LOGGER.error("Order #{} status change denied: invalid access key", orderId);
+            throw new SecurityException("Неверный ключ доступа к изменению статуса заказа");
+        }
+        RepairOrder order = getOrder(orderId);
+        OrderStatus previousStatus = order.getOrderStatus();
+        order.setOrderStatus(newStatus);
+        repository.save(order);
+        LOGGER.info("Order #{}: order status changed {} -> {} via authorized access key",
+                orderId, previousStatus, newStatus);
+        return order;
+    }
+
+    public long getOccupiedWorkstations() {
+        return countActiveOrders();
+    }
+
+    public int getAvailableWorkstations() {
+        return config.getAvailableWorkstations();
+    }
+
+    public int getSlotDurationMinutes() {
+        return config.getSlotDurationMinutes();
+    }
+
+    public int calculateTotalScheduledMinutes() {
+        return (int) countActiveOrders() * config.getSlotDurationMinutes();
     }
 
     public RepairOrder getOrder(int orderId) {

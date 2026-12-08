@@ -7,3 +7,8 @@ target/
 
 # Файлы журнала приложения (Logback)
 logs/
+
+# Локальные файлы с секретами (обычные config/dev.properties и config/test.properties хранятся в Git)
+config/local-secrets.properties
+config/*.local.properties
+.env

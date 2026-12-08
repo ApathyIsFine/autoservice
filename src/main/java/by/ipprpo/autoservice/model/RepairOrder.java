@@ -10,14 +10,20 @@ public class RepairOrder {
     private final Customer customer;
     private final Car car;
     private final String description;
+    private final int slotDurationMinutes;
     private RepairStatus repairStatus = RepairStatus.WAITING;
     private OrderStatus orderStatus = OrderStatus.OPEN;
 
     public RepairOrder(int id, Customer customer, Car car, String description) {
+        this(id, customer, car, description, 30);
+    }
+
+    public RepairOrder(int id, Customer customer, Car car, String description, int slotDurationMinutes) {
         this.id = id;
         this.customer = customer;
         this.car = car;
         this.description = description;
+        this.slotDurationMinutes = slotDurationMinutes;
     }
 
     public int getId() {
@@ -34,6 +40,10 @@ public class RepairOrder {
 
     public String getDescription() {
         return description;
+    }
+
+    public int getSlotDurationMinutes() {
+        return slotDurationMinutes;
     }
 
     public RepairStatus getRepairStatus() {
@@ -55,6 +65,7 @@ public class RepairOrder {
     @Override
     public String toString() {
         return "Заказ #" + id + ": " + car + ", клиент " + customer.getName()
+                + ", слот: " + slotDurationMinutes + " мин"
                 + ", ремонт: " + repairStatus.getTitle()
                 + ", заказ: " + orderStatus.getTitle();
     }

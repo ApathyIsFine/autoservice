@@ -1,11 +1,19 @@
 // Jenkinsfile — CI/CD-конвейер проекта «Автосервис» (Jenkins Pipeline, Groovy DSL).
 // Версия для Windows-агента (bat).
-// Соответствует руководству Jenkins «Build a Java app with Maven» (Build -> Test -> Deliver)
-// и дополнен этапами Checkout SCM, Static Analysis (Checkstyle) и Package.
+// Включает этапы Build, Static Analysis, Test, Package, Verify Configuration (ЛР №7) и Deliver.
 pipeline {
 
     // Выполнять Pipeline на любом доступном агенте
     agent any
+
+    // ЛР №7: выбор окружения перед запуском сборки (dev или test)
+    parameters {
+        choice(
+            name: 'APP_ENV',
+            choices: ['dev', 'test'],
+            description: 'Целевое окружение конфигурации приложения (dev или test)'
+        )
+    }
 
     options {
         // Если тесты завершились нестабильно (UNSTABLE), следующие этапы не выполняются
@@ -49,7 +57,24 @@ pipeline {
             }
         }
 
-        // Этап 5 (CD). Доставка: JAR устанавливается в локальный Maven-репозиторий
+        // Этап 5 (ЛР №7). Проверка выбранной внешней конфигурации и запуск приложения
+        // с безопасной передачей тестового секрета через Jenkins Credentials
+        stage('Verify Configuration') {
+            steps {
+                script {
+                    def allowedEnvs = ['dev', 'test']
+                    if (!allowedEnvs.contains(params.APP_ENV)) {
+                        error("Неподдерживаемое окружение APP_ENV='${params.APP_ENV}'. Допустимые значения: ${allowedEnvs}")
+                    }
+                }
+                withCredentials([string(credentialsId: 'autoservice-status-key', variable: 'AUTOSERVICE_STATUS_KEY')]) {
+                    bat "java -Dapp.config=config/${params.APP_ENV}.properties -jar target/autoservice-1.0-SNAPSHOT.jar --check-config"
+                    bat "java -Dapp.config=config/${params.APP_ENV}.properties -jar target/autoservice-1.0-SNAPSHOT.jar"
+                }
+            }
+        }
+
+        // Этап 6 (CD). Доставка: JAR устанавливается в локальный Maven-репозиторий
         // и сохраняется как артефакт сборки Jenkins (раздел Build Artifacts)
         stage('Deliver') {
             steps {
