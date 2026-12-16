@@ -1,18 +1,26 @@
 // Jenkinsfile — CI/CD-конвейер проекта «Автосервис» (Jenkins Pipeline, Groovy DSL).
 // Версия для Windows-агента (bat).
-// Включает этапы Build, Static Analysis, Test, Package, Verify Configuration (ЛР №7) и Deliver.
+// ЛР №1-8: Checkout -> Build -> Static Analysis -> Test -> Package -> Deploy (Backup) -> Run and Verify (Rollback) -> Deliver.
 pipeline {
 
     // Выполнять Pipeline на любом доступном агенте
     agent any
 
-    // ЛР №7: выбор окружения перед запуском сборки (dev или test)
+    // ЛР №7-8: выбор окружения конфигурации перед запуском развертывания (dev или test)
     parameters {
         choice(
-            name: 'APP_ENV',
+            name: 'ENVIRONMENT',
             choices: ['dev', 'test'],
-            description: 'Целевое окружение конфигурации приложения (dev или test)'
+            description: 'Выберите окружение для развертывания и запуска (dev или test)'
         )
+    }
+
+    // ЛР №8: отдельный каталог развертывания вне исходного каталога проекта и workspace Jenkins
+    environment {
+        DEPLOY_DIR = 'C:\\JenkinsDeploy\\Autoservice'
+        APP_JAR_SOURCE = 'target\\autoservice-1.0-SNAPSHOT.jar'
+        APP_JAR_DEPLOYED = 'C:\\JenkinsDeploy\\Autoservice\\autoservice.jar'
+        APP_JAR_BACKUP = 'C:\\JenkinsDeploy\\Autoservice\\backup\\previous-autoservice.jar'
     }
 
     options {
@@ -50,31 +58,114 @@ pipeline {
             }
         }
 
-        // Этап 4. Упаковка в JAR (тесты уже выполнены на этапе Test)
+        // Этап 4. Упаковка в исполняемый JAR (тесты уже выполнены на этапе Test)
         stage('Package') {
             steps {
                 bat 'mvn package -DskipTests'
             }
         }
 
-        // Этап 5 (ЛР №7). Проверка выбранной внешней конфигурации и запуск приложения
-        // с безопасной передачей тестового секрета через Jenkins Credentials
-        stage('Verify Configuration') {
+        // Этап 5 (ЛР №8). Проверка артефакта, резервное копирование предыдущей версии
+        // и копирование JAR + внешних конфигураций в каталог развертывания
+        stage('Deploy') {
             steps {
                 script {
                     def allowedEnvs = ['dev', 'test']
-                    if (!allowedEnvs.contains(params.APP_ENV)) {
-                        error("Неподдерживаемое окружение APP_ENV='${params.APP_ENV}'. Допустимые значения: ${allowedEnvs}")
+                    if (!allowedEnvs.contains(params.ENVIRONMENT)) {
+                        error("Неподдерживаемое окружение ENVIRONMENT='${params.ENVIRONMENT}'. Допустимые: ${allowedEnvs}")
                     }
                 }
+                bat '''
+                    @echo off
+                    echo [Deploy] Checking built JAR artifact...
+                    if not exist "%APP_JAR_SOURCE%" (
+                        echo [Deploy] ERROR: Built artifact not found: %APP_JAR_SOURCE%
+                        exit /b 1
+                    )
+
+                    echo [Deploy] Checking external configuration files...
+                    if not exist "config\\dev.properties" (
+                        echo [Deploy] ERROR: Missing config\\dev.properties
+                        exit /b 1
+                    )
+                    if not exist "config\\test.properties" (
+                        echo [Deploy] ERROR: Missing config\\test.properties
+                        exit /b 1
+                    )
+
+                    echo [Deploy] Preparing deployment directory: %DEPLOY_DIR%
+                    if not exist "%DEPLOY_DIR%" mkdir "%DEPLOY_DIR%" || exit /b 1
+                    if not exist "%DEPLOY_DIR%\\config" mkdir "%DEPLOY_DIR%\\config" || exit /b 1
+                    if not exist "%DEPLOY_DIR%\\backup" mkdir "%DEPLOY_DIR%\\backup" || exit /b 1
+
+                    if exist "%APP_JAR_DEPLOYED%" (
+                        echo [Backup] Saving previous version to %APP_JAR_BACKUP%
+                        copy /Y "%APP_JAR_DEPLOYED%" "%APP_JAR_BACKUP%" || (
+                            echo [Backup] ERROR: Failed to save previous version; aborting deploy
+                            exit /b 1
+                        )
+                    ) else (
+                        echo [Backup] No previous JAR found in %DEPLOY_DIR%; initial deployment
+                    )
+
+                    echo [Deploy] Copying new JAR and configurations to %DEPLOY_DIR%
+                    copy /Y "%APP_JAR_SOURCE%" "%APP_JAR_DEPLOYED%" || exit /b 1
+                    copy /Y "config\\dev.properties" "%DEPLOY_DIR%\\config\\dev.properties" || exit /b 1
+                    copy /Y "config\\test.properties" "%DEPLOY_DIR%\\config\\test.properties" || exit /b 1
+
+                    if not exist "%APP_JAR_DEPLOYED%" exit /b 1
+                    if not exist "%DEPLOY_DIR%\\config\\dev.properties" exit /b 1
+                    if not exist "%DEPLOY_DIR%\\config\\test.properties" exit /b 1
+                    echo [Deploy] Deployment files verified successfully.
+                '''
+            }
+        }
+
+        // Этап 6 (ЛР №8). Запуск развернутого JAR с выбранным окружением, Smoke Testing
+        // и автоматический откат (Rollback) на предыдущую версию при ошибке
+        stage('Run and Verify') {
+            steps {
                 withCredentials([string(credentialsId: 'autoservice-status-key', variable: 'AUTOSERVICE_STATUS_KEY')]) {
-                    bat "java -Dapp.config=config/${params.APP_ENV}.properties -jar target/autoservice-1.0-SNAPSHOT.jar --check-config"
-                    bat "java -Dapp.config=config/${params.APP_ENV}.properties -jar target/autoservice-1.0-SNAPSHOT.jar"
+                    script {
+                        try {
+                            bat """
+                                @echo off
+                                set "CONFIG_FILE=%DEPLOY_DIR%\\config\\${params.ENVIRONMENT}.properties"
+                                echo [Verify] Target environment: ${params.ENVIRONMENT}
+                                echo [Verify] Config file: %CONFIG_FILE%
+                                if not exist "%CONFIG_FILE%" (
+                                    echo [Verify] ERROR: Config file not found: %CONFIG_FILE%
+                                    exit /b 1
+                                )
+                                java -Dapp.config="%CONFIG_FILE%" -jar "%APP_JAR_DEPLOYED%" --check-config
+                                if errorlevel 1 exit /b 1
+                                java -Dapp.config="%CONFIG_FILE%" -jar "%APP_JAR_DEPLOYED%" --smoke-test
+                                if errorlevel 1 exit /b 1
+                            """
+                        } catch (Exception e) {
+                            echo "[Rollback] Verification failed for ${params.ENVIRONMENT}: ${e.message}"
+                            bat '''
+                                @echo off
+                                if exist "%APP_JAR_BACKUP%" (
+                                    echo [Rollback] Restoring previous JAR from %APP_JAR_BACKUP%
+                                    copy /Y "%APP_JAR_BACKUP%" "%APP_JAR_DEPLOYED%"
+                                    if errorlevel 1 (
+                                        echo [Rollback] ERROR: Failed to restore previous JAR
+                                    ) else (
+                                        echo [Rollback] Previous JAR restored successfully
+                                    )
+                                ) else (
+                                    echo [Rollback] No backup JAR found; rollback is not possible on initial deploy
+                                )
+                            '''
+                            throw e
+                        }
+                    }
                 }
             }
         }
 
-        // Этап 6 (CD). Доставка: JAR устанавливается в локальный Maven-репозиторий
+        // Этап 7 (CD). Доставка: JAR устанавливается в локальный Maven-репозиторий
         // и сохраняется как артефакт сборки Jenkins (раздел Build Artifacts)
         stage('Deliver') {
             steps {

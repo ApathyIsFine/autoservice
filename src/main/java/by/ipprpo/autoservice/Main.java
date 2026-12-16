@@ -23,6 +23,8 @@ import java.util.List;
  */
 public class Main {
 
+    public static final String APP_VERSION = "1.0-lab8";
+
     private static final Logger LOGGER = LoggerFactory.getLogger(Main.class);
 
     public static void main(String[] args) throws IOException {
@@ -41,8 +43,9 @@ public class Main {
         }
 
         if (args.length == 1 && "--check-config".equals(args[0])) {
-            LOGGER.info("Configuration check PASSED for environment '{}': workstations={}, slotDurationMinutes={}m, "
-                            + "loggingLevel={}, statusAccessKeyConfigured={}",
+            LOGGER.info("Configuration check PASSED [version={}, env={}, workstations={}, slotDurationMinutes={}m, "
+                            + "loggingLevel={}, statusAccessKeyConfigured={}]",
+                    APP_VERSION,
                     config.getEnvironment(),
                     config.getAvailableWorkstations(),
                     config.getSlotDurationMinutes(),
@@ -51,11 +54,103 @@ public class Main {
             return;
         }
 
-        runConfiguredDemo(config);
+        if (args.length == 1 && "--smoke-test".equals(args[0])) {
+            try {
+                runSmokeTest(config, resolveSuppliedKey());
+            } catch (RuntimeException e) {
+                LOGGER.error("SMOKE TEST FAILED: {}", e.getMessage());
+                System.exit(1);
+            }
+            return;
+        }
+
+        runConfiguredDemo(config, resolveSuppliedKey());
     }
 
-    private static void runConfiguredDemo(ApplicationConfig config) {
-        LOGGER.info("=== Autoservice startup [env={}, app={}] ===", config.getEnvironment(), config.getAppName());
+    /**
+     * Дымовой тест развернутого приложения (ЛР №8, вариант 4):
+     * проверяет загрузку окружения, заполнение всех рабочих постов,
+     * длительность слота, отказ при отсутствии свободных постов и работу секретного ключа.
+     */
+    public static void runSmokeTest(ApplicationConfig config, String suppliedKey) {
+        LOGGER.info("=== SMOKE TEST START [version={}, env={}, app={}] ===",
+                APP_VERSION, config.getEnvironment(), config.getAppName());
+
+        RepairService service = new RepairService(new InMemoryRepairRepository(), config);
+        int expectedWorkstations = config.getAvailableWorkstations();
+        int expectedSlot = config.getSlotDurationMinutes();
+
+        List<RepairOrder> createdOrders = new ArrayList<>();
+        for (int i = 1; i <= expectedWorkstations; i++) {
+            Customer customer = new Customer(i, "Клиент " + i, "+7-900-000-00-0" + i);
+            Car car = new Car(i, "A10" + i + "BV", "Toyota", "Camry", customer);
+            RepairOrder order = service.createOrder(customer, car, "Smoke test service #" + i);
+            if (order.getSlotDurationMinutes() != expectedSlot) {
+                throw new IllegalStateException("Expected slotDurationMinutes=" + expectedSlot
+                        + ", got " + order.getSlotDurationMinutes());
+            }
+            createdOrders.add(order);
+        }
+
+        if (service.getOccupiedWorkstations() != expectedWorkstations) {
+            throw new IllegalStateException("Expected occupiedWorkstations=" + expectedWorkstations
+                    + ", got " + service.getOccupiedWorkstations());
+        }
+
+        int expectedTotalMinutes = expectedWorkstations * expectedSlot;
+        if (service.calculateTotalScheduledMinutes() != expectedTotalMinutes) {
+            throw new IllegalStateException("Expected totalScheduledMinutes=" + expectedTotalMinutes
+                    + ", got " + service.calculateTotalScheduledMinutes());
+        }
+
+        Customer extraCustomer = new Customer(expectedWorkstations + 1, "Лишний клиент", "+7-900-999-99-99");
+        Car extraCar = new Car(expectedWorkstations + 1, "E999EE", "Honda", "Civic", extraCustomer);
+        boolean capacityEnforced = false;
+        try {
+            service.createOrder(extraCustomer, extraCar, "Overflow order");
+        } catch (IllegalStateException e) {
+            capacityEnforced = true;
+            LOGGER.info("Smoke check: workstation limit enforced ({})", e.getMessage());
+        }
+        if (!capacityEnforced) {
+            throw new IllegalStateException("Workstation capacity limit was not enforced");
+        }
+
+        if (suppliedKey != null) {
+            RepairOrder firstOrder = createdOrders.get(0);
+            boolean wrongKeyRejected = false;
+            try {
+                service.changeOrderStatusWithKey(firstOrder.getId(), OrderStatus.CANCELLED, "wrong-key");
+            } catch (SecurityException e) {
+                wrongKeyRejected = true;
+            }
+            if (!wrongKeyRejected) {
+                throw new IllegalStateException("Invalid status access key was not rejected");
+            }
+
+            service.changeOrderStatusWithKey(firstOrder.getId(), OrderStatus.CANCELLED, suppliedKey);
+            if (service.getOrder(firstOrder.getId()).getOrderStatus() != OrderStatus.CANCELLED) {
+                throw new IllegalStateException("Authorized status change did not update order status");
+            }
+            RepairOrder replacement = service.createOrder(extraCustomer, extraCar, "Post-cancel booking");
+            if (replacement.getSlotDurationMinutes() != expectedSlot) {
+                throw new IllegalStateException("Replacement order received unexpected slot duration");
+            }
+        }
+
+        LOGGER.info("SMOKE TEST PASSED [version={}, env={}, workstations={}/{}, slotDurationMinutes={}m, "
+                        + "totalScheduledMinutes={}m]",
+                APP_VERSION,
+                config.getEnvironment(),
+                service.getOccupiedWorkstations(),
+                service.getAvailableWorkstations(),
+                service.getSlotDurationMinutes(),
+                service.calculateTotalScheduledMinutes());
+    }
+
+    private static void runConfiguredDemo(ApplicationConfig config, String suppliedKey) {
+        LOGGER.info("=== Autoservice startup [version={}, env={}, app={}] ===",
+                APP_VERSION, config.getEnvironment(), config.getAppName());
         LOGGER.info("Active limits: availableWorkstations={}, slotDurationMinutes={} min, loggingLevel={}",
                 config.getAvailableWorkstations(), config.getSlotDurationMinutes(), config.getLoggingLevel());
 
@@ -94,7 +189,6 @@ public class Main {
             LOGGER.info("Unauthorized status change rejected as expected: {}", e.getMessage());
         }
 
-        String suppliedKey = resolveSuppliedKey();
         if (suppliedKey != null) {
             service.changeOrderStatusWithKey(firstOrder.getId(), OrderStatus.CANCELLED, suppliedKey);
             LOGGER.info("Workstation freed after authorized status change (occupied={}/{})",

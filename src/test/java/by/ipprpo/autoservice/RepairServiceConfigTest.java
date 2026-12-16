@@ -100,6 +100,18 @@ class RepairServiceConfigTest {
                 () -> service.changeOrderStatusWithKey(order.getId(), OrderStatus.CANCELLED, "any-key"));
     }
 
+    @Test
+    void smokeTestPassesForDevAndTestConfigurations() {
+        String dummySecret = "dummy-smoke-secret-2026";
+        ApplicationConfig devConfig = ApplicationConfig.loadFromFile(
+                Paths.get("config", "dev.properties"), dummySecret);
+        ApplicationConfig testConfig = ApplicationConfig.loadFromFile(
+                Paths.get("config", "test.properties"), dummySecret);
+
+        Main.runSmokeTest(devConfig, dummySecret);
+        Main.runSmokeTest(testConfig, dummySecret);
+    }
+
     private RepairOrder createOrderForIndex(RepairService service, int idx) {
         Customer customer = new Customer(idx, "Клиент " + idx, "+7-900-000-00-0" + idx);
         Car car = new Car(idx, "A00" + idx + "BV", "Toyota", "Camry", customer);

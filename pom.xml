@@ -12,7 +12,7 @@
     <packaging>jar</packaging>
 
     <name>Autoservice</name>
-    <description>ЛР №1-7, вариант 4: автосервис с мониторингом и управлением конфигурацией</description>
+    <description>ЛР №1-8, вариант 4: автосервис с мониторингом, управлением конфигурацией и развертыванием</description>
 
     <properties>
         <maven.compiler.release>17</maven.compiler.release>
