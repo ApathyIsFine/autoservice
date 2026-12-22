@@ -83,7 +83,7 @@ class ReliabilityTest {
 
         assertEquals(0, service.getAllOrders().size());
         assertEquals(0, service.getOccupiedWorkstations());
-        assertEquals(99.0, registry.get("autoservice.orders").tag("result", "error").counter().count());
+        assertEquals(1.0, registry.get("autoservice.orders").tag("result", "error").counter().count());
     }
 
     /** Негативный тест 3: превышение доступного количества записей (отсутствие свободных постов). */
