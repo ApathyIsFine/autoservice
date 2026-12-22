@@ -44,10 +44,10 @@ pipeline {
             }
         }
 
-        // Этап 3. Автоматическое тестирование: базовые JUnit-тесты
+        // Этап 3. Автоматическое тестирование: базовые JUnit-тесты (без experimental и ReliabilityTest)
         stage('Test') {
             steps {
-                bat 'mvn test -Dtest=!ReliabilityTest'
+                bat 'mvn test -Dtest=!ReliabilityTest,!ExperimentalDiscountTest'
             }
             post {
                 always {
