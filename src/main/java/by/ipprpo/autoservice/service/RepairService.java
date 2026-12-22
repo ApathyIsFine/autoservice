@@ -6,6 +6,8 @@ import by.ipprpo.autoservice.model.Customer;
 import by.ipprpo.autoservice.model.OrderStatus;
 import by.ipprpo.autoservice.model.RepairOrder;
 import by.ipprpo.autoservice.model.RepairStatus;
+import by.ipprpo.autoservice.notification.LoggingNotificationService;
+import by.ipprpo.autoservice.notification.NotificationService;
 import by.ipprpo.autoservice.repository.RepairRepository;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -26,55 +28,96 @@ public class RepairService {
 
     private final RepairRepository repository;
     private final ApplicationConfig config;
+    private final NotificationService notificationService;
     private final Counter operations;
     private final Counter successfulOperations;
     private final Counter failedOperations;
     private final Counter createdOrders;
     private final Counter rejectedOrders;
+    private final Counter notificationFailures;
 
     public RepairService(RepairRepository repository) {
-        this(repository, new SimpleMeterRegistry(), ApplicationConfig.defaultConfig());
+        this(repository, new SimpleMeterRegistry(), ApplicationConfig.defaultConfig(),
+                new LoggingNotificationService());
     }
 
     public RepairService(RepairRepository repository, ApplicationConfig config) {
-        this(repository, new SimpleMeterRegistry(), config);
+        this(repository, new SimpleMeterRegistry(), config, new LoggingNotificationService());
     }
 
     public RepairService(RepairRepository repository, MeterRegistry registry) {
-        this(repository, registry, ApplicationConfig.defaultConfig());
+        this(repository, registry, ApplicationConfig.defaultConfig(), new LoggingNotificationService());
     }
 
     public RepairService(RepairRepository repository, MeterRegistry registry, ApplicationConfig config) {
+        this(repository, registry, config, new LoggingNotificationService());
+    }
+
+    public RepairService(
+            RepairRepository repository,
+            MeterRegistry registry,
+            ApplicationConfig config,
+            NotificationService notificationService) {
         if (repository == null) {
             throw new IllegalArgumentException("Хранилище не задано");
         }
         if (config == null) {
             throw new IllegalArgumentException("Конфигурация не задана");
         }
+        if (notificationService == null) {
+            throw new IllegalArgumentException("Служба уведомлений не задана");
+        }
         this.repository = repository;
         this.config = config;
+        this.notificationService = notificationService;
         operations = registry.counter("autoservice.operations");
         successfulOperations = registry.counter("autoservice.operations.success");
         failedOperations = registry.counter("autoservice.operations.error");
         createdOrders = registry.counter("autoservice.orders", "result", "success");
         rejectedOrders = registry.counter("autoservice.orders", "result", "error");
+        notificationFailures = registry.counter("autoservice.notifications.error");
     }
 
     /**
-     * Основная операция: принять автомобиль и оформить новый заказ-наряд.
-     * Журналирование (индивидуальное задание ЛР №5): INFO — начало и успешное завершение операции,
-     * WARN — у автомобиля уже есть открытый заказ, ERROR — заказ создать невозможно.
+     * Основная операция: принять автомобиль и оформить новый заказ-наряд
+     * со стандартной продолжительностью слота из конфигурации.
      */
     public RepairOrder createOrder(Customer customer, Car car, String description) {
-        return recordOperation(() -> saveNewOrder(customer, car, description), createdOrders, rejectedOrders);
+        return createOrder(customer, car, description, config.getSlotDurationMinutes());
     }
 
-    private RepairOrder saveNewOrder(Customer customer, Car car, String description) {
+    /**
+     * Расширенная операция (ЛР №9, вариант 4): оформление заказа с явной проверкой
+     * продолжительности обслуживания, наличия свободных постов и безопасным уведомлением клиента.
+     */
+    public RepairOrder createOrder(Customer customer, Car car, String description, int durationMinutes) {
+        return recordOperation(
+                () -> saveNewOrder(customer, car, description, durationMinutes),
+                createdOrders,
+                rejectedOrders);
+    }
+
+    private RepairOrder saveNewOrder(Customer customer, Car car, String description, int durationMinutes) {
         LOGGER.info("Order creation requested: customerId={}, carId={}",
                 customer == null ? null : customer.getId(), car == null ? null : car.getId());
         if (customer == null || car == null) {
             LOGGER.error("Order creation failed: customer and car are required");
             throw new IllegalArgumentException("Клиент и автомобиль обязательны");
+        }
+        if (description == null || description.trim().isEmpty()) {
+            LOGGER.error("Order creation failed: service description is empty");
+            throw new IllegalArgumentException("Описание работ обязательно");
+        }
+        if (durationMinutes < ApplicationConfig.MIN_SLOT_DURATION_MINUTES
+                || durationMinutes > ApplicationConfig.MAX_SLOT_DURATION_MINUTES) {
+            LOGGER.error("Order creation failed: invalid service duration {} min (allowed: {}..{})",
+                    durationMinutes,
+                    ApplicationConfig.MIN_SLOT_DURATION_MINUTES,
+                    ApplicationConfig.MAX_SLOT_DURATION_MINUTES);
+            throw new IllegalArgumentException("Недопустимая продолжительность обслуживания: "
+                    + durationMinutes + " мин (допустимо: "
+                    + ApplicationConfig.MIN_SLOT_DURATION_MINUTES + ".."
+                    + ApplicationConfig.MAX_SLOT_DURATION_MINUTES + ")");
         }
         if (car.getOwner() != customer) {
             LOGGER.error("Order creation failed: car {} does not belong to customer {}",
@@ -90,12 +133,28 @@ public class RepairService {
         }
         warnIfCarHasOpenOrder(car);
         RepairOrder order = new RepairOrder(
-                repository.nextId(), customer, car, description, config.getSlotDurationMinutes());
+                repository.nextId(), customer, car, description.trim(), durationMinutes);
         repository.save(order);
         LOGGER.info("Order #{} created: carId={}, customerId={}, slotDurationMinutes={}, occupiedWorkstations={}/{}",
                 order.getId(), car.getId(), customer.getId(), order.getSlotDurationMinutes(),
                 activeOrders + 1, config.getAvailableWorkstations());
+        notifyCustomerSafe(order);
         return order;
+    }
+
+    /**
+     * Отказ дополнительной службы уведомлений не должен портить или отменять сохранённый заказ:
+     * сбой фиксируется в журнале и в отдельной метрике надёжности.
+     */
+    private void notifyCustomerSafe(RepairOrder order) {
+        try {
+            notificationService.sendNotification(
+                    "Order #" + order.getId() + " created for car " + order.getCar().getPlateNumber());
+        } catch (RuntimeException e) {
+            notificationFailures.increment();
+            LOGGER.error("Notification failed for order #{}: {}. Order remains saved.",
+                    order.getId(), e.getMessage());
+        }
     }
 
     private long countActiveOrders() {

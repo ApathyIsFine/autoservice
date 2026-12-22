@@ -44,15 +44,29 @@ pipeline {
             }
         }
 
-        // Этап 3. Автоматическое тестирование: JUnit-тесты
+        // Этап 3. Автоматическое тестирование: базовые JUnit-тесты
         stage('Test') {
             steps {
-                bat 'mvn test'
+                bat 'mvn test -Dtest=!ReliabilityTest'
             }
             post {
                 always {
                     // Публикация JUnit-отчётов в интерфейсе Jenkins (вкладка Test Result);
                     // выполняется всегда, даже если тесты упали
+                    junit 'target/surefire-reports/*.xml'
+                }
+            }
+        }
+
+        // Этап 4 (ЛР №9). Автоматизированное тестирование надёжности:
+        // негативные тесты, граничные значения, сохранение состояния и моделирование сбоев
+        stage('Reliability Testing') {
+            steps {
+                echo 'Running reliability tests...'
+                bat 'mvn test -Dtest=ReliabilityTest'
+            }
+            post {
+                always {
                     junit 'target/surefire-reports/*.xml'
                 }
             }

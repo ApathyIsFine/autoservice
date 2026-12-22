@@ -1,9 +1,11 @@
 package by.ipprpo.autoservice.monitoring;
 
+import by.ipprpo.autoservice.config.ApplicationConfig;
 import by.ipprpo.autoservice.model.Car;
 import by.ipprpo.autoservice.model.Customer;
 import by.ipprpo.autoservice.model.RepairOrder;
 import by.ipprpo.autoservice.model.RepairStatus;
+import by.ipprpo.autoservice.notification.FailingNotificationService;
 import by.ipprpo.autoservice.repository.InMemoryRepairRepository;
 import by.ipprpo.autoservice.service.RepairService;
 import com.sun.net.httpserver.HttpExchange;
@@ -17,7 +19,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 
-/** Локальный HTTP-сервер метрик и сценариев для защиты лабораторной. */
+/** Локальный HTTP-сервер метрик и сценариев моделирования сбоев для ЛР №6 и ЛР №9. */
 public final class MonitoringServer {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(MonitoringServer.class);
@@ -32,7 +34,11 @@ public final class MonitoringServer {
     public static void start() throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress(HOST, PORT), 0);
         PrometheusMeterRegistry registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
-        RepairService service = new RepairService(new InMemoryRepairRepository(), registry);
+        ApplicationConfig devLimits = new ApplicationConfig("dev", "Autoservice-Monitoring", 2, 30, "INFO", null);
+        RepairService service = new RepairService(new InMemoryRepairRepository(), registry, devLimits);
+        RepairService failingNotifyService = new RepairService(
+                new InMemoryRepairRepository(), registry, devLimits, new FailingNotificationService());
+
         Customer owner = new Customer(1, "Иван Петров", "+7-900-111-22-33");
         Customer stranger = new Customer(2, "Анна Сидорова", "+7-900-444-55-66");
         Car car = new Car(1, "A123BV", "Toyota", "Camry", owner);
@@ -67,6 +73,44 @@ public final class MonitoringServer {
                 }
             }
         });
+        server.createContext("/demo/invalid-duration", exchange -> {
+            try (exchange) {
+                if (accepts(exchange, "POST")) {
+                    try {
+                        service.createOrder(owner, car, "Diagnostics", -30);
+                        respond(exchange, 500, TEXT, "Expected invalid duration to fail\n");
+                    } catch (IllegalArgumentException e) {
+                        respond(exchange, 400, TEXT, e.getMessage() + "\n");
+                    }
+                }
+            }
+        });
+        server.createContext("/demo/capacity-exceeded", exchange -> {
+            try (exchange) {
+                if (accepts(exchange, "POST")) {
+                    RepairService limited = new RepairService(new InMemoryRepairRepository(), registry, devLimits);
+                    limited.createOrder(owner, car, "Slot 1");
+                    limited.createOrder(owner, car, "Slot 2");
+                    try {
+                        limited.createOrder(owner, car, "Slot 3 overflow");
+                        respond(exchange, 500, TEXT, "Expected capacity overflow to fail\n");
+                    } catch (IllegalStateException e) {
+                        respond(exchange, 409, TEXT, e.getMessage() + "\n");
+                    }
+                }
+            }
+        });
+        server.createContext("/demo/notification-failure", exchange -> {
+            try (exchange) {
+                if (accepts(exchange, "POST")) {
+                    RepairOrder order = failingNotifyService.createOrder(owner, car, "Oil change");
+                    failingNotifyService.cancelOrder(order.getId());
+                    respond(exchange, 200, TEXT,
+                            "Order #" + order.getId() + " saved despite notification failure\n");
+                }
+            }
+        });
+
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             server.stop(1);
             registry.close();

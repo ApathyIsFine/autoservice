@@ -1,10 +1,11 @@
 {
   "uid": "autoservice-lab6",
-  "title": "Мониторинг автосервиса",
+  "title": "Мониторинг и надёжность автосервиса",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "tags": [
-    "autoservice"
+    "autoservice",
+    "reliability"
   ],
   "refresh": "5s",
   "time": {
@@ -23,7 +24,7 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 8,
+        "w": 6,
         "h": 5
       },
       "targets": [
@@ -64,9 +65,9 @@
         "uid": "autoservice-prometheus"
       },
       "gridPos": {
-        "x": 8,
+        "x": 6,
         "y": 0,
-        "w": 8,
+        "w": 6,
         "h": 5
       },
       "targets": [
@@ -100,16 +101,16 @@
     },
     {
       "id": 3,
-      "title": "Ошибки операций",
+      "title": "Неуспешные операции (ошибки)",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
         "uid": "autoservice-prometheus"
       },
       "gridPos": {
-        "x": 16,
+        "x": 12,
         "y": 0,
-        "w": 8,
+        "w": 6,
         "h": 5
       },
       "targets": [
@@ -142,6 +143,50 @@
       }
     },
     {
+      "id": 7,
+      "title": "Доля успешных операций (%)",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "autoservice-prometheus"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "autoservice-prometheus"
+          },
+          "expr": "100 * autoservice_operations_success_total{job=\"autoservice\"} / clamp_min(autoservice_operations_total{job=\"autoservice\"}, 1)",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1
+        },
+        "overrides": []
+      }
+    },
+    {
       "id": 4,
       "title": "Созданные заказы",
       "type": "stat",
@@ -152,7 +197,7 @@
       "gridPos": {
         "x": 0,
         "y": 5,
-        "w": 12,
+        "w": 8,
         "h": 5
       },
       "targets": [
@@ -193,9 +238,9 @@
         "uid": "autoservice-prometheus"
       },
       "gridPos": {
-        "x": 12,
+        "x": 8,
         "y": 5,
-        "w": 12,
+        "w": 8,
         "h": 5
       },
       "targets": [
@@ -228,8 +273,51 @@
       }
     },
     {
+      "id": 8,
+      "title": "Сбои службы уведомлений",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "autoservice-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 5,
+        "w": 8,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "autoservice-prometheus"
+          },
+          "expr": "autoservice_notifications_error_total{job=\"autoservice\"}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0
+        },
+        "overrides": []
+      }
+    },
+    {
       "id": 6,
-      "title": "Операции во времени",
+      "title": "Успешные и неуспешные операции во времени",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -252,6 +340,28 @@
           "instant": false,
           "range": true,
           "legendFormat": "Всего операций"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "autoservice-prometheus"
+          },
+          "expr": "autoservice_operations_success_total{job=\"autoservice\"}",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Успешные операции"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "autoservice-prometheus"
+          },
+          "expr": "autoservice_operations_error_total{job=\"autoservice\"}",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Ошибки операций"
         }
       ],
       "fieldConfig": {
