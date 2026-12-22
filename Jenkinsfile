@@ -47,6 +47,7 @@ pipeline {
         // Этап 3. Автоматическое тестирование: базовые JUnit-тесты (без experimental и ReliabilityTest)
         stage('Test') {
             steps {
+                bat 'if exist target\\surefire-reports rmdir /s /q target\\surefire-reports'
                 bat 'mvn test -Dtest=!ReliabilityTest,!ExperimentalDiscountTest'
             }
             post {
@@ -63,6 +64,7 @@ pipeline {
         stage('Reliability Testing') {
             steps {
                 echo 'Running reliability tests...'
+                bat 'if exist target\\surefire-reports rmdir /s /q target\\surefire-reports'
                 bat 'mvn test -Dtest=ReliabilityTest'
             }
             post {
